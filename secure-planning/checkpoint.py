@@ -13,6 +13,18 @@ SHA = re.compile(r"[0-9a-f]{64}\Z")
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}\Z")
 REPO = re.compile(r"github\.com/[a-z0-9_.-]{1,100}/[a-z0-9_.-]{1,100}\Z")
 ACTIONS = ("approve", "start", "submit", "verify", "complete", "reject", "block", "resume", "cancel")
+# Derive lifecycle independently from the witness's action history. No schema
+# migration is needed; old histories with impossible transitions fail closed.
+TRANSITIONS = {
+    "draft": {"approve": "approved", "cancel": "cancelled"},
+    "approved": {"start": "executing", "cancel": "cancelled"},
+    "executing": {"submit": "verifying", "block": "blocked", "cancel": "cancelled"},
+    "verifying": {"verify": "verified", "reject": "executing", "cancel": "cancelled"},
+    "verified": {"complete": "completed", "reject": "executing", "cancel": "cancelled"},
+    "blocked": {"resume": "executing", "cancel": "cancelled"},
+    "completed": {},
+    "cancelled": {},
+}
 DB = "checkpoint.sqlite3"
 SCHEMA = """CREATE TABLE IF NOT EXISTS checkpoints (
  repo TEXT NOT NULL, job TEXT NOT NULL, run_id TEXT NOT NULL,
@@ -50,6 +62,34 @@ def private_directory(value):
     return p
 
 
+def history_state(db, row):
+    if (type(row["generation"]) is not int or not 0 <= row["generation"] <= 4095
+            or not isinstance(row["run_id"], str) or not SHA.fullmatch(row["run_id"])):
+        raise ValueError("invalid checkpoint state")
+    count, state, head = 0, None, None
+    seen = set()
+    for entry in db.execute("SELECT generation,head,action FROM history WHERE repo=? AND job=? ORDER BY generation LIMIT 4097",
+                            (row["repo"], row["job"])):
+        if (count > 4095 or entry["generation"] != count
+                or not isinstance(entry["head"], str) or not SHA.fullmatch(entry["head"])
+                or entry["head"] in seen):
+            raise ValueError("invalid witness history")
+        action = entry["action"]
+        if count == 0 and action == "register":
+            state = "draft"
+        elif state is not None and action in TRANSITIONS[state]:
+            state = TRANSITIONS[state][action]
+        else:
+            raise ValueError("illegal witness history transition")
+        head = entry["head"]
+        seen.add(head)
+        count += 1
+    if (count != row["generation"] + 1 or head != row["head"]
+            or (row["pending"] is not None and row["pending"] not in TRANSITIONS[state])):
+        raise ValueError("checkpoint does not match independent history")
+    return state
+
+
 def status_input(a):
     def unique(pairs):
         result = {}
@@ -61,11 +101,14 @@ def status_input(a):
     raw = sys.stdin.buffer.read(32769)
     if len(raw) > 32768:
         raise ValueError("input too large")
-    data = json.loads(raw, object_pairs_hook=unique)
+    def reject_constant(_):
+        raise ValueError("invalid JSON constant")
+    data = json.loads(raw, object_pairs_hook=unique, parse_constant=reject_constant)
     if (not isinstance(data, dict) or data.get("repo") != a.repo or data.get("id") != a.id
             or not isinstance(data.get("run_id"), str) or not SHA.fullmatch(data["run_id"])
             or type(data.get("generation")) is not int or not 0 <= data["generation"] <= 4095
             or not isinstance(data.get("head"), str) or not SHA.fullmatch(data["head"]) or "previous_head" not in data
+            or not isinstance(data.get("state"), str) or data["state"] not in TRANSITIONS
             or data.get("last_action") not in ("register", *ACTIONS)):
         raise ValueError("invalid controller response")
     return data
@@ -93,7 +136,8 @@ def main():
     database = directory / DB
     uri = database.as_uri() + ("?mode=rwc" if a.command == "enroll" else "?mode=rw")
     data = status_input(a) if a.command in ("enroll", "commit") else None
-    if a.command == "enroll" and (data["generation"] != 0 or data["previous_head"] is not None or data["last_action"] != "register"):
+    if a.command == "enroll" and (data["generation"] != 0 or data["previous_head"] is not None
+                                   or data["last_action"] != "register" or data["state"] != "draft"):
         raise ValueError("enrollment requires a new generation-zero job")
     with closing(sqlite3.connect(uri, uri=True, timeout=3, isolation_level=None)) as db, db:
         db.row_factory = sqlite3.Row
@@ -103,24 +147,28 @@ def main():
         db.execute("BEGIN" if a.command == "get" else "BEGIN IMMEDIATE")
         identity = (a.repo, a.id)
         row = db.execute("SELECT * FROM checkpoints WHERE repo=? AND job=?", identity).fetchone()
+        state = history_state(db, row) if row is not None else None
         if a.command == "enroll":
-            if row is not None or data["generation"] != 0 or data["previous_head"] is not None or data["last_action"] != "register":
+            if row is not None:
                 raise ValueError("enrollment requires a new generation-zero job")
             db.execute("INSERT INTO checkpoints VALUES (?,?,?,0,?,NULL)", (*identity, data["run_id"], data["head"]))
             db.execute("INSERT INTO history VALUES (?,?,0,?,'register')", (*identity, data["head"]))
         elif row is None:
             raise ValueError("unknown witness job")
         elif a.command == "reserve":
-            if row["pending"] is not None or a.expect_head != row["head"] or row["generation"] >= 4095:
+            if (row["pending"] is not None or a.expect_head != row["head"] or row["generation"] >= 4095
+                    or a.action not in TRANSITIONS[state]):
                 raise ValueError("pending reservation, stale checkpoint or transition limit")
             db.execute("UPDATE checkpoints SET pending=? WHERE repo=? AND job=?", (a.action, *identity))
         elif a.command == "commit":
             if (row["pending"] is None or data["run_id"] != row["run_id"] or data["generation"] != row["generation"] + 1
-                    or data["previous_head"] != row["head"] or data["head"] == row["head"] or data["last_action"] != row["pending"]):
+                    or data["previous_head"] != row["head"] or data["head"] == row["head"] or data["last_action"] != row["pending"]
+                    or data["state"] != TRANSITIONS[state][row["pending"]]):
                 raise ValueError("controller response does not match reserved successor")
             db.execute("UPDATE checkpoints SET generation=?,head=?,pending=NULL WHERE repo=? AND job=?", (data["generation"], data["head"], *identity))
             db.execute("INSERT INTO history VALUES (?,?,?,?,?)", (*identity, data["generation"], data["head"], data["last_action"]))
-        result = dict(db.execute("SELECT * FROM checkpoints WHERE repo=? AND job=?", identity).fetchone())
+        final = db.execute("SELECT * FROM checkpoints WHERE repo=? AND job=?", identity).fetchone()
+        result = dict(final, state=history_state(db, final))
         db.commit()
     print(json.dumps(result, sort_keys=True))
     return 0

@@ -190,7 +190,7 @@ def local(args, *command):
 
 def match(local_status, witness):
     if (local_status.get("repo") != witness.get("repo") or local_status.get("id") != witness.get("job")
-            or any(local_status.get(k) != witness.get(k) for k in ("run_id", "generation", "head"))):
+            or any(local_status.get(k) != witness.get(k) for k in ("run_id", "generation", "head", "state"))):
         raise ValueError("local state disagrees with independent witness")
 
 
@@ -234,21 +234,28 @@ def operate(a):
         if a.artifact_sha256 is not None:
             options.extend(["--artifact-sha256", a.artifact_sha256])
         return local(a, "challenge", a.action, *expected, *options)
-    # Authorize live with the authenticated peer before allowing a mutation.
-    # A crash or failure after reserve intentionally leaves a pending record.
-    # There is no offline fallback or automatic abort.
-    reserved = rpc(a, "reserve", action=a.command, head=witness["head"])
-    match(status, reserved)
-    if reserved.get("pending") != a.command:
-        raise ValueError("unexpected reservation")
     options = []
     if a.command in SIGNED:
         options.extend(["--receipt", a.receipt, "--signature", a.signature])
     if a.command == "submit":
         options.extend(["--revision", a.revision])
+    # Reject known-invalid transitions and signatures before reserving. This
+    # is advisory preflight, not authorization: the actual mutation repeats
+    # every check after the independent reservation.
+    checked = local(a, a.command, *expected, *options, "--check-only")
+    match(checked, witness)
+    if checked.get("action") != a.command:
+        raise ValueError("unexpected preflight response")
+    reserved = rpc(a, "reserve", action=a.command, head=witness["head"])
+    match(status, reserved)
+    if reserved.get("pending") != a.command:
+        raise ValueError("unexpected reservation")
+    # A crash or failure after reserve intentionally leaves a pending record.
+    # There is no offline fallback or automatic abort.
     result = local(a, a.command, *expected, *options)
     if (result.get("previous_head") != witness["head"] or result.get("last_action") != a.command
-            or result.get("generation") != witness["generation"] + 1 or result.get("run_id") != witness["run_id"]):
+            or result.get("generation") != witness["generation"] + 1 or result.get("run_id") != witness["run_id"]
+            or result.get("state") != checked["next_state"]):
         raise ValueError("unexpected local successor")
     match(result, rpc(a, "commit", status=result))
     return result

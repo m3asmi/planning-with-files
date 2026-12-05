@@ -348,6 +348,8 @@ def main() -> int:
         action = sub.add_parser(name)
         action.add_argument("--expect", required=True, type=int)
         action.add_argument("--expect-head", required=True)
+        action.add_argument("--check-only", action="store_true",
+                            help="validate transition and signature without mutating the registry")
         if name in SIGNED:
             action.add_argument("--receipt", required=True)
             action.add_argument("--signature", required=True)
@@ -366,7 +368,10 @@ def main() -> int:
     with closing(sqlite3.connect(uri, uri=True, timeout=3, isolation_level=None)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA trusted_schema=OFF")
-        db.execute("BEGIN" if args.command in {"status", "challenge", "audit", "export"} else "BEGIN IMMEDIATE")
+        check_only = getattr(args, "check_only", False)
+        if check_only:
+            db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN" if check_only or args.command in {"status", "challenge", "audit", "export"} else "BEGIN IMMEDIATE")
         initialize(db, args.command)
         if args.command == "register":
             if (not SHA.fullmatch(args.scope_sha256) or len(args.check) > 32
@@ -410,6 +415,15 @@ def main() -> int:
                 return 0
             if args.command != "status":
                 state, update, signed, authorization = transition(row, args, directory)
+                if check_only:
+                    # No generation, nonce, audit row or reservation is consumed.
+                    result = {"id": row["id"], "repo": row["repo"],
+                              "run_id": row["run_id"], "generation": row["generation"],
+                              "head": row["head"], "state": row["state"],
+                              "action": args.command, "next_state": state}
+                    db.commit()
+                    sys.stdout.buffer.write(canonical(result))
+                    return 0
                 generation = row["generation"] + 1
                 db.execute("UPDATE jobs SET state=?,generation=?,nonce=?,revision=?,approval=?,evidence=?,"
                            "completion=?,ci_run=?,artifact=? WHERE id=?",
