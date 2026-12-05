@@ -172,11 +172,31 @@ class CodexHooksTests(unittest.TestCase):
         self.assertIn("Ship Codex hooks", result.stdout)
         self.assertIn("Finished adapter draft", result.stdout)
 
-    def test_session_start_catchup_is_explicitly_no_history(self) -> None:
-        text = HOOKS_DIR.joinpath("session-start.sh").read_text(encoding="utf-8")
-        self.assertIn('session-catchup.py" --no-history', text)
-        self.assertNotIn('session-catchup.py" --metadata', text)
-        self.assertNotIn('session-catchup.py" --replay', text)
+    def test_session_start_restores_files_without_transcript_helper(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            hooks = root / ".codex" / "hooks"
+            hooks.mkdir(parents=True)
+            shutil.copy2(HOOKS_DIR / "session-start.sh", hooks / "session-start.sh")
+            (hooks / "user-prompt-submit.sh").write_text(
+                "#!/bin/sh\\necho SELECTED_PLAN_CONTEXT\\n".replace("\\n", "\n"), encoding="utf-8"
+            )
+            scripts = root / ".codex" / "skills" / "planning-with-files" / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "session-catchup.py").write_text(
+                "print('UNEXPECTED_HISTORY_HELPER')\n", encoding="utf-8"
+            )
+            shell = shutil.which("sh")
+            if shell is None:
+                self.skipTest("POSIX/Git sh unavailable")
+            env = {**os.environ, "PYTHON_BIN": sys.executable}
+            env.pop("PLANNING_DISABLED", None)
+            result = subprocess.run(
+                [shell, str(hooks / "session-start.sh")], cwd=root, env=env,
+                capture_output=True, text=True, timeout=15, check=False
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual("SELECTED_PLAN_CONTEXT", result.stdout.strip())
 
     def test_pre_tool_use_adapter_emits_additional_context(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
