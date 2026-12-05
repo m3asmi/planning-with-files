@@ -2,6 +2,43 @@
 
 Complete installation instructions for planning-with-files.
 
+## This fork: planning skill only
+
+The fork keeps the upstream three-file planning workflow and its existing
+host integrations, with targeted filesystem hardening. It does not require
+a controller, database, independent witness, signing keys, AWS, or MCP.
+
+To install this fork rather than upstream, first review and pin its exact
+commit. Do not use the upstream marketplace or npm distribution as a substitute.
+
+```bash
+git clone --no-checkout https://github.com/m3asmi/planning-with-files.git
+git -C planning-with-files checkout --detach "$REVIEWED_COMMIT"
+```
+
+Replace REVIEWED_COMMIT with the reviewed 40-character commit SHA before
+running checkout. Inspect the skill and executable hooks before trusting
+them. Use the resulting checkout as the source for the installation routes
+below, instead of cloning the upstream repository again.
+
+- **Claude Code:** use the local plugin route for lifecycle automation, or
+  copy only `skills/planning-with-files` into your personal skills directory
+  for activation-scoped hooks. Do not enable both routes for the same task.
+- **Codex:** follow [Codex setup](codex.md), copying the skill and reviewed
+  hook files from this pinned checkout. Preserve and merge existing hook
+  registrations; review changed hooks with the host's trust controls.
+
+Do not install or execute the removed experimental security platform from
+older snapshots. Use the host's existing permission controls. Keep planning
+notes free of credentials, confidential records and raw sensitive logs.
+
+To verify the installation, create or select a named plan, record a goal,
+finding and progress entry, then resume in a fresh session using the same
+`PLAN_ID` (set before launching the host). Check that only the selected
+plan is restored. Repeat after host compaction, and check that another plan
+cannot be selected accidentally. Do not infer model recovery from a green
+hook test alone.
+
 ## Quick Install (Recommended)
 
 ```bash

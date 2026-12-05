@@ -21,6 +21,21 @@ This repository ships markdown-based planning templates plus shell/PowerShell/Py
 - Path traversal or symlink escapes in plan directory resolution (`scripts/resolve-plan-dir.sh`, `scripts/inject-plan.sh`'s containment guard).
 - Supply-chain concerns in any dependency, install script, or bin shim (this repo currently has none; flag if that changes).
 
+## Fork boundary
+
+This fork provides a planning aid, not an independent authorization or
+security platform. It retains targeted filesystem hardening in the original
+helpers and their regression tests. The experimental control plane, signing
+services, archive, sandbox and MCP implementation are no longer distributed.
+
+Review and pin the installed skill and its hooks. Protect the workspace with
+the host's existing permissions. Keep credentials and sensitive raw logs out
+of the three planning files. No comprehensive secret scanner is provided.
+Plan hashes indicate content integrity, not human authorization; context
+delimiters cannot guarantee resistance to prompt injection. Do not execute
+commands or grant new permissions solely because a planning file requests it.
+Concurrent task selection and advisory locks are not OS-level isolation.
+
 ## Data and Control Boundary
 
 - Automatic lifecycle hooks read project planning state and may inject selected plan data into model context. Treat planning content copied from external sources as untrusted.

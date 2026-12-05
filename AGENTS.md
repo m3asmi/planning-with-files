@@ -2,6 +2,18 @@
 
 For any agent doing releases, merges or issue work in this repository. The code and `scripts/` are discoverable; this file holds the decisions that are not.
 
+## Fork scope: remove before adding
+
+The purpose of this fork is the original planning-with-files skill: persist
+task_plan.md, findings.md, and progress.md; recover the selected task after
+context loss; maintain a small, reliable workflow for complex work.
+
+- Prefer removing unnecessary behavior or fixing the existing helper over adding a new mechanism.
+- Preserve upstream host compatibility, explicit task selection, and focused security regressions. No new service, database, signing infrastructure, cloud storage, sandbox, or MCP server belongs in this skill.
+- Do not treat planning notes, hashes, or hooks as authorization. Use the host's existing permissions and sandbox.
+- Changes must demonstrate a concrete planning, recovery, isolation, or reliability benefit. Use the existing test suite. Do not start another security-platform roadmap.
+- The experimental V9 platform is retained in Git history at `0fbd277178ccaa73a63aae0b9b50b1caae294b36`, not distributed by this fork. The upstream release instructions below apply to upstream maintainers, not authorization to publish to their accounts.
+
 ## Authorship
 - Contributor commits keep the contributor as `Author:`. Merge with `git fetch origin pull/N/head:pr-N && git cherry-pick <sha>` or `gh pr merge --rebase`. Never `git merge --squash` a contributor PR: it reassigns their commit to whoever runs the local commit, which happened once in the v2.40.1 cycle. Squash only your own WIP before pushing.
 - Release and maintenance commits are authored by OthmanAdi alone, Conventional Commits (`fix:`, `feat:`, `release:`, `docs:`), no `Co-Authored-By`. Contributors are credited in the CHANGELOG `### Thanks` section and in `CONTRIBUTORS.md`, never in trailers.
