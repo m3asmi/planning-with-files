@@ -126,6 +126,44 @@ class SandboxIntegration(unittest.TestCase):
         self.assertNotEqual(self.run_sandbox("probe").returncode, 0)
         self.assertFalse((self.workspace / "probe.out").exists())
 
+    def test_workspace_preflight_refuses_unsafe_inodes(self):
+        import socket
+        # A provisioned hardlink is an existing alias to a host inode: a
+        # mount namespace does not sever that alias. Only synthetic fixtures.
+        self.canary.chmod(0o600)
+        os.chown(self.canary, self.user.pw_uid, self.user.pw_gid)
+        entry = self.workspace / "unsafe"
+        os.link(self.canary, entry)
+        self.assertNotEqual(self.run_sandbox("/bin/probe").returncode, 0)
+        entry.unlink()
+        os.mkfifo(entry, 0o600)
+        os.chown(entry, self.user.pw_uid, self.user.pw_gid)
+        self.assertNotEqual(self.run_sandbox("/bin/probe").returncode, 0)
+        entry.unlink()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(str(entry))
+            os.chown(entry, self.user.pw_uid, self.user.pw_gid)
+            self.assertNotEqual(self.run_sandbox("/bin/probe").returncode, 0)
+        entry.unlink()
+        entry.mkdir(mode=0o777)
+        os.chown(entry, self.user.pw_uid, self.user.pw_gid)
+        entry.chmod(0o777)
+        self.assertNotEqual(self.run_sandbox("/bin/probe").returncode, 0)
+        entry.rmdir()
+        entry.write_text("foreign fixture")
+        self.assertNotEqual(self.run_sandbox("/bin/probe").returncode, 0)
+        entry.unlink()
+        self.assertFalse((self.workspace / "probe.out").exists())
+        self.assertEqual(self.canary.read_text(), "host-only")
+
+        # Ordinary owned files and symbolic links remain usable; the scan
+        # never follows a symlink, and it resolves inside the isolated root.
+        entry.symlink_to(self.canary)
+        os.chown(entry, self.user.pw_uid, self.user.pw_gid, follow_symlinks=False)
+        result = self.run_sandbox("/bin/probe", "/work/unsafe")
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        self.assertEqual(self.canary.read_text(), "host-only")
+
     def test_output_bounded_and_timeout_kills_work(self):
         p = self.run_sandbox("/bin/probe", "large")
         self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
@@ -137,6 +175,86 @@ class SandboxIntegration(unittest.TestCase):
         self.assertTrue(json.loads(p.stdout)["timeout"])
         time.sleep(4.5)
         self.assertFalse((self.workspace / "escaped-timeout").exists())
+
+
+    def test_installed_mcp_offline_end_to_end(self):
+        import importlib.util
+        from contextlib import ExitStack
+        import hashlib
+        spec = importlib.util.spec_from_file_location("installer", LAUNCHER.with_name("install_release.py"))
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        # The installed adapter must have only root-owned, non-writable ancestors.
+        with tempfile.TemporaryDirectory(prefix="pwf-installed-", dir="/run") as temp:
+            dest = Path(temp)
+            dest.chmod(0o755)
+            source = LAUNCHER.parents[1]
+            revision = "a" * 40
+            with ExitStack() as stack:
+                fd = installer.absolute_dir(str(source), stack)
+                raw = installer.manifest(fd, revision)
+            expected = hashlib.sha256(raw).hexdigest()
+            result = installer.install(str(source), str(dest), revision, raw, expected)
+            release = Path(result["release"])
+            with self.assertRaises(ValueError):
+                installer.install(str(source), str(dest), revision, raw, expected)
+            self.assertEqual((release / "manifest.json").read_bytes(), raw)
+            for file in installer.FILES:
+                info = (release / file).stat()
+                self.assertEqual(info.st_uid, 0)
+                self.assertEqual(info.st_mode & 0o777, 0o644)
+            config = dest / "agent.json"
+            config.write_text(json.dumps({"format": "pwf-agent-config-v1", "uid": self.user.pw_uid,
+                                          "rootfs": str(self.runtime), "workspace": str(self.workspace),
+                                          "plan_id": "job", "timeout": 20}))
+            config.chmod(0o644)
+            command = [sys.executable, "-I", "-B", str(release / "secure-planning/agent_mcp.py"),
+                       "--config", str(config)]
+            messages = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "plan_init", "arguments": {}}},
+                {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                 "params": {"name": "offline_exec", "arguments": {"argv": ["/bin/probe", str(self.canary)]}}},
+                {"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                 "params": {"name": "offline_exec", "arguments": {"argv": ["/bin/probe"], "workspace": "/"}}},
+            ]
+            payload = b"".join(json.dumps(m).encode() + b"\n" for m in messages)
+            env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PWF_TEST_SECRET": "synthetic-secret"}
+            p = subprocess.run(command, input=payload, capture_output=True, timeout=40,
+                               user=self.user.pw_uid, group=self.user.pw_gid, extra_groups=[], env=env, cwd="/")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            replies = {obj["id"]: obj for obj in map(json.loads, p.stdout.splitlines())}
+            self.assertEqual(set(replies), {1, 2, 3, 4, 5})
+            self.assertEqual(len(replies[2]["result"]["tools"]), 5)
+            self.assertFalse(replies[3]["result"]["isError"])
+            self.assertFalse(replies[4]["result"]["isError"], replies[4])
+            self.assertTrue(replies[5]["result"]["isError"])
+            output = json.loads(replies[4]["result"]["content"][0]["text"])
+            self.assertIn("sandbox-ok", output["stdout"]["text"])
+            self.assertEqual((self.workspace / "probe.out").read_text(), "ok\n")
+            self.assertTrue((self.workspace / ".planning/job/task_plan.md").is_file())
+            # Credential-like notes are refused and no value is echoed.
+            plan = self.workspace / ".planning/job/task_plan.md"
+            before = plan.read_bytes()
+            bad = {"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                   "params": {"name": "plan_write", "arguments": {"file": "task_plan.md",
+                              "expect": hashlib.sha256(before).hexdigest(),
+                              "content": "-----BEGIN PRIVATE KEY-----"}}}
+            p = subprocess.run(command, input=b"".join(json.dumps(m).encode() + b"\n"
+                               for m in [*messages[:2], bad]), capture_output=True, timeout=20,
+                               user=self.user.pw_uid, group=self.user.pw_gid, extra_groups=[], env=env, cwd="/")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            reply = json.loads(p.stdout.splitlines()[-1])
+            self.assertTrue(reply["result"]["isError"])
+            self.assertNotIn(b"PRIVATE KEY", p.stdout)
+            self.assertEqual(plan.read_bytes(), before)
+            denied = subprocess.run(command, input=payload, capture_output=True, timeout=5,
+                                    env=env, cwd="/")
+            self.assertNotEqual(denied.returncode, 0)
+
+
 
 
 if __name__ == "__main__":
