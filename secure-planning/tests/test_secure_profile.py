@@ -82,6 +82,23 @@ class SecureProfileTests(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
             self.assertEqual(sorted(pool.map(write, [b"a", b"b", b"c", b"d"])), [0, 1, 1, 1])
 
+    def test_credential_hints_in_existing_note_are_not_emitted(self):
+        import hashlib
+        self.agent("init")
+        # Synthetic marker written outside the trusted note writer.
+        marker = b"-----BEGIN PRIVATE KEY-----"
+        path = self.plan / "findings.md"
+        path.write_bytes(marker)
+        denied = self.agent("read", "findings.md", ok=False)
+        self.assertNotIn(marker, denied.stdout + denied.stderr)
+        status = self.agent("status")
+        old = status["files"]["findings.md"]["sha256"]
+        self.assertEqual(old, hashlib.sha256(marker).hexdigest())
+        self.agent("write", "findings.md", "--expect", old, data=marker, ok=False)
+        self.assertEqual(path.read_bytes(), marker)
+        self.agent("write", "findings.md", "--expect", old, data=b"redacted")
+        self.assertEqual(self.agent("read", "findings.md")["content"], "redacted")
+
     def test_status_does_not_emit_content(self):
         old = self.agent("init")["files"]["findings.md"]["sha256"]
         self.agent("write", "findings.md", "--expect", old, data=b"sensitive data and untrusted instructions")

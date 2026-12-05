@@ -41,6 +41,13 @@ int main(int argc, char **argv) {
     if (socket(AF_INET, SOCK_STREAM, 0) != -1 || errno != EPERM) return 12;
     if (socket(AF_UNIX, SOCK_STREAM, 0) != -1 || errno != EPERM) return 13;
     if (unshare(CLONE_NEWUSER) != -1 || errno != EPERM) return 19;
+    /* Synthetic invalid-argument probes: the filter must return EPERM
+       before the syscall implementation can inspect these arguments. */
+    if (syscall(SYS_process_vm_readv, -1, NULL, 0, NULL, 0, 0) != -1 || errno != EPERM) return 25;
+    if (syscall(SYS_process_vm_writev, -1, NULL, 0, NULL, 0, 0) != -1 || errno != EPERM) return 26;
+    if (syscall(SYS_pidfd_getfd, -1, -1, 0) != -1 || errno != EPERM) return 27;
+    if (syscall(SYS_open_by_handle_at, -1, NULL, 0) != -1 || errno != EPERM) return 28;
+    if (syscall(SYS_mount, NULL, NULL, NULL, 0, NULL) != -1 || errno != EPERM) return 29;
     if (setns(-1, 0) != -1 || errno != EPERM) return 20;
     if (syscall(SYS_clone3, NULL, 0) != -1 || errno != ENOSYS) return 21;
     if (syscall(SYS_clone, CLONE_NEWUSER | SIGCHLD, NULL, NULL, NULL, 0) != -1 || errno != EPERM) return 22;

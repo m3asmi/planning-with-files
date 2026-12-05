@@ -24,7 +24,11 @@ ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 MOUNTPOINTS = ("work", "proc", "dev", "tmp", "run", "home", "root", "var/tmp")
 DENY_SYSCALLS = ("socket", "connect", "io_uring_setup", "io_uring_enter",
                  "io_uring_register", "bpf", "ptrace", "perf_event_open",
-                 "keyctl", "add_key", "request_key", "unshare", "setns")
+                 "keyctl", "add_key", "request_key", "unshare", "setns",
+                 "process_vm_readv", "process_vm_writev", "pidfd_getfd",
+                 "open_by_handle_at", "name_to_handle_at", "userfaultfd",
+                 "mount", "umount2", "pivot_root", "fsopen", "fsconfig",
+                 "fsmount", "move_mount", "open_tree", "mount_setattr")
 OUTPUT_LIMIT = 65536
 MAX_WORKSPACE_ENTRIES = 100000
 MAX_WORKSPACE_DEPTH = 64

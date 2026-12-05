@@ -157,7 +157,7 @@ SECRET_HINTS = tuple(re.compile(x, re.I) for x in (
 
 def reject_secret_hints(data: bytes) -> None:
     if any(pattern.search(data) for pattern in SECRET_HINTS):
-        raise ValueError("possible credential; redact before saving planning notes")
+        raise ValueError("possible credential; redact planning notes before reading or saving")
 
 
 def replace_file(directory: int, name: str, expected: str, data: bytes) -> str:
@@ -209,6 +209,9 @@ def main() -> int:
         elif args.command == "read":
             with locked(fd):
                 value = read_file(fd, args.file)
+            # A direct workspace edit may bypass the writer check. Refuse
+            # high-confidence credential hints before returning note bytes.
+            reject_secret_hints(value)
             result = {"kind": "untrusted-data", "file": args.file,
                       "sha256": digest(value), "content": value.decode("utf-8")}
         else:

@@ -123,6 +123,36 @@ def verified_payload(source, raw, expected, revision):
     return data
 
 
+def release_sbom(source, raw, expected, revision):
+    """CycloneDX 1.6 file inventory of the independently pinned release.
+
+    This intentionally excludes the host OS and sandbox rootfs; their actual
+    packages and versions must be inventoried on each deployment.
+    """
+    payload = verified_payload(source, raw, expected, revision)
+    payload["manifest.json"] = raw
+    ref = "pwf:" + revision
+    return canonical({
+        "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+        "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+        "metadata": {
+            "component": {"type": "application", "name": "secure-planning-with-files",
+                          "version": revision, "bom-ref": ref},
+            "properties": [
+                {"name": "pwf:manifest-sha256", "value": expected},
+                {"name": "pwf:inventory-scope", "value": "installed allowlist and release manifest only"},
+                {"name": "pwf:runtime-not-inventoried", "value": "Linux kernel; Python >=3.10; OpenSSL 3; Bubblewrap; libseccomp; CA certificates; optional AWS CLI v2; sandbox rootfs and agent host"}
+            ],
+        },
+        "components": [
+            {"type": "file", "name": name, "bom-ref": "file:" + name,
+             "hashes": [{"alg": "SHA-256", "content": digest(data)}]}
+            for name, data in sorted(payload.items())
+        ],
+        "compositions": [{"aggregate": "incomplete", "assemblies": [ref]}],
+    })
+
+
 def sync_dir(path):
     fd = os.open(path, DIR)
     try:
@@ -187,6 +217,9 @@ def main():
     p.add_argument("--revision", required=True)
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("manifest")
+    sbom = sub.add_parser("sbom", help="inventory only verified release files")
+    sbom.add_argument("--manifest", required=True)
+    sbom.add_argument("--manifest-sha256", required=True)
     i = sub.add_parser("install")
     i.add_argument("--dest", required=True, help="existing root-owned release parent")
     i.add_argument("--manifest", required=True, help="manifest basename in source root")
@@ -200,7 +233,10 @@ def main():
         else:
             need("/" not in a.manifest, "manifest basename required")
             raw = read_at(src, a.manifest, 65536)
-            sys.stdout.buffer.write(canonical(install(a.source, a.dest, a.revision, raw, a.manifest_sha256)))
+            if a.command == "sbom":
+                sys.stdout.buffer.write(release_sbom(src, raw, a.manifest_sha256, a.revision))
+            else:
+                sys.stdout.buffer.write(canonical(install(a.source, a.dest, a.revision, raw, a.manifest_sha256)))
 
 
 if __name__ == "__main__":
