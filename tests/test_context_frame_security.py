@@ -54,6 +54,48 @@ class ContextFrameSecurityTests(unittest.TestCase):
                     self.assertIn(f"nonce={nonce}", framed)
                     self.assertIn("truncated=false", framed)
 
+    def test_hardlinked_context_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source, alias = Path(tmp) / "source.md", Path(tmp) / "plan.md"
+            source.write_bytes(b"private context")
+            try:
+                os.link(source, alias)
+            except (OSError, NotImplementedError):
+                self.skipTest("Hardlinks unavailable")
+            for module in MODULES:
+                with self.subTest(module=module.__name__), self.assertRaises(ValueError):
+                    module.read_regular_bytes(alias)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX FIFO test")
+    def test_fifo_is_refused_without_waiting_for_writer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "plan.md"
+            os.mkfifo(source)
+            for helper in HELPERS:
+                with self.subTest(helper=helper):
+                    result = subprocess.run(
+                        [sys.executable, str(helper), "plan", str(source)],
+                        capture_output=True, timeout=5, check=False,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, b"")
+
+    def test_invalid_utf8_expansion_respects_byte_bound(self) -> None:
+        for module in MODULES:
+            with self.subTest(module=module.__name__):
+                # A full-size invalid UTF-8 input expands after replacement.
+                # It must still be bounded and reported as truncated.
+                limit = 64 * 1024
+                value, truncated = module._bounded_utf8(b"\xff" * limit, limit)
+                self.assertTrue(truncated)
+                self.assertEqual(value, "\ufffd".encode("utf-8") * (limit // 3))
+                frame = module.frame_bytes("plan", b"\xff" * limit)
+                self.assertIn("truncated=true", frame)
+                self.assertIn(f"bytes={len(value)} sha256={hashlib.sha256(value).hexdigest()}", frame)
+                normal, truncated = module._bounded_utf8("abβ".encode("utf-8"), 4)
+                self.assertEqual(normal, "abβ".encode("utf-8"))
+                self.assertFalse(truncated)
+
     def test_only_verified_darwin_system_aliases_are_trusted(self) -> None:
         alias_info = SimpleNamespace(st_mode=stat.S_IFLNK)
         directory_info = SimpleNamespace(st_mode=stat.S_IFDIR)
