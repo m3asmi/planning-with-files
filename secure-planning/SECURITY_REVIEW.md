@@ -74,3 +74,7 @@ and operational monitoring are not provisioned by these changes. Windows,
 non-selected adapters and upstream automatic hooks are not hardened to the
 same level. No production-readiness or universal vulnerability-absence claim
 is justified.
+
+## V9 update
+
+See [V9 release gates](V9.md) and the [50-point traceability matrix](AUDIT_TRACEABILITY.md). The additional witness state/preflight, note-read and sandbox controls are targeted fixes. Production remains blocked; repository tests are not an independent deployment review.

@@ -46,6 +46,25 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 installer.verified_payload(src, raw, expected, REV)
 
+    def test_sbom_bound_to_independent_release_manifest(self):
+        with ExitStack() as stack:
+            src = installer.absolute_dir(str(self.source), stack)
+            raw = installer.manifest(src, REV)
+            expected = installer.digest(raw)
+            bom = installer.parse(installer.release_sbom(src, raw, expected, REV))
+            self.assertEqual(bom["bomFormat"], "CycloneDX")
+            self.assertEqual(bom["specVersion"], "1.6")
+            self.assertEqual(bom["metadata"]["component"]["version"], REV)
+            self.assertEqual(bom["compositions"][0]["aggregate"], "incomplete")
+            files = {v["name"]: v["hashes"][0]["content"] for v in bom["components"]}
+            self.assertEqual(files, dict(installer.parse(raw)["files"], **{"manifest.json": expected}))
+            for wrong in ("0" * 64, "f" * 64):
+                with self.assertRaises(ValueError):
+                    installer.release_sbom(src, raw, wrong, REV)
+            (self.source / installer.FILES[-1]).write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                installer.release_sbom(src, raw, expected, REV)
+
     def test_links_fifo_and_extra_paths(self):
         with ExitStack() as stack:
             src = installer.absolute_dir(str(self.source), stack)

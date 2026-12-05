@@ -1,5 +1,7 @@
 # Secure planning profile (experimental)
 
+V9 adds targeted security fixes, [the 50-point traceability matrix](AUDIT_TRACEABILITY.md), scoped release SBOM and [production release gates](V9.md). Production use remains blocked pending independent deployment review.
+
 V6 adds [independent audit export and S3 Object Lock retention](V6.md). V7 adds [manifest-pinned installation and fixed-scope MCP integration](V7.md). V8 adds [adversarial regression coverage and deployment security review](SECURITY_REVIEW.md). External infrastructure and independent review remain required.
 
 V5 adds an independent GitHub Actions evidence verifier and Ed25519 signing CLI. See [V5 setup, policy and evidence boundaries](V5.md). No signing keys belong in CI.

@@ -164,10 +164,27 @@ class OnlineIntegration(unittest.TestCase):
         self.stop_server()
         self.online("status", ok=False)
 
+    def test_invalid_requests_do_not_poison_reservations(self):
+        initial = self.register()
+        self.online("start", ok=False)
+        raw = self.online("challenge", "approve", raw=True)
+        self.online("approve", *self.sign(raw, "verifier"), ok=False)
+        self.assertIsNone(self.witness_state()["pending"])
+        self.assertEqual(self.local("status"), initial)
+        preflight = self.local("approve", "--expect", 0, "--expect-head", initial["head"],
+                               *self.sign(raw, "approver"), "--check-only")
+        self.assertEqual(preflight["next_state"], "approved")
+        self.assertEqual(self.local("status"), initial)
+        self.online("approve", *self.sign(raw, "approver"))
+        self.assertEqual(self.witness_state()["state"], "approved")
+
     def test_pending_failure_never_silently_released(self):
-        self.register()
-        self.online("start", ok=False)  # impossible from draft
-        self.assertEqual(self.witness_state()["pending"], "start")
+        initial = self.register()
+        # Simulate interruption after a legal reservation but before commit.
+        self.run_command("checkpoint.py", self.witness, "--state-dir", self.witness_dir,
+                         "--repo", REPO, "--id", "job", "reserve", "--action", "approve",
+                         "--expect-head", initial["head"])
+        self.assertEqual(self.witness_state()["pending"], "approve")
         self.online("status", ok=False)
         self.online("reconcile", ok=False)
         self.assertEqual(self.local("status")["generation"], 0)
