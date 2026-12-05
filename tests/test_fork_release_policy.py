@@ -7,7 +7,7 @@ import unittest
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOWS = {"tests.yml", "secure-profile.yml"}
+WORKFLOWS = {"tests.yml"}
 ACTIONS = {
     "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
     "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
@@ -89,21 +89,21 @@ class ForkReleasePolicyTests(unittest.TestCase):
     def test_policy_rejects_mutated_fixtures(self):
         from copy import deepcopy
         import yaml
-        doc = yaml.load((ROOT / ".github/workflows/secure-profile.yml").read_text(encoding="utf-8"),
+        doc = yaml.load((ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8"),
                         Loader=yaml.BaseLoader)
         for field, value in (("permissions", {"contents": "write"}), ("on", {"pull_request_target": {}})):
             with self.assertRaises(ValueError):
                 policy_workflow(dict(doc, **{field: value}))
         bad = deepcopy(doc)
-        bad["jobs"]["secure-profile"]["steps"][0]["uses"] = "actions/checkout@v4"
+        bad["jobs"]["pytest"]["steps"][0]["uses"] = "actions/checkout@v4"
         with self.assertRaises(ValueError):
             policy_workflow(bad)
         bad = deepcopy(doc)
-        bad["jobs"]["secure-profile"]["steps"][0]["with"]["persist-credentials"] = "true"
+        bad["jobs"]["pytest"]["steps"][0]["with"]["persist-credentials"] = "true"
         with self.assertRaises(ValueError):
             policy_workflow(bad)
         bad = deepcopy(doc)
-        bad["jobs"]["secure-profile"]["runs-on"] = "self-hosted"
+        bad["jobs"]["pytest"]["runs-on"] = "self-hosted"
         with self.assertRaises(ValueError):
             policy_workflow(bad)
         lock = json.loads((ROOT / LOCKS[0]).read_text(encoding="utf-8"))
