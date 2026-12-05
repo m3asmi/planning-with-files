@@ -79,5 +79,61 @@ class WitnessTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"unchanged")
 
 
+class WitnessModelTests(unittest.TestCase):
+    def test_seeded_history_model_and_corruption(self):
+        import hashlib
+        import importlib.util
+        import random
+        spec = importlib.util.spec_from_file_location("witness_under_test", WITNESS)
+        witness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(witness)
+        # Independent, explicit transition oracle. No real state or keys.
+        edges = {
+            "draft": [("approve", "approved"), ("cancel", "cancelled")],
+            "approved": [("start", "executing"), ("cancel", "cancelled")],
+            "executing": [("submit", "verifying"), ("block", "blocked"), ("cancel", "cancelled")],
+            "verifying": [("verify", "verified"), ("reject", "executing"), ("cancel", "cancelled")],
+            "verified": [("complete", "completed"), ("reject", "executing"), ("cancel", "cancelled")],
+            "blocked": [("resume", "executing"), ("cancel", "cancelled")],
+            "completed": [], "cancelled": [],
+        }
+        rng = random.Random(9040)
+        with sqlite3.connect(":memory:") as db:
+            db.row_factory = sqlite3.Row
+            db.executescript(witness.SCHEMA)
+            for case in range(256):
+                job = "case-" + str(case)
+                state = "draft"
+                actions = ["register"]
+                for _ in range(rng.randrange(1, 48)):
+                    if not edges[state]:
+                        break
+                    action, state = rng.choice(edges[state])
+                    actions.append(action)
+                heads = [hashlib.sha256(f"{job}/{n}".encode()).hexdigest()
+                         for n in range(len(actions))]
+                db.executemany("INSERT INTO history VALUES (?,?,?,?,?)",
+                               [(REPO, job, n, head, action)
+                                for n, (head, action) in enumerate(zip(heads, actions))])
+                row = dict(repo=REPO, job=job, run_id="a" * 64,
+                           generation=len(actions)-1, head=heads[-1], pending=None)
+                self.assertEqual(witness.history_state(db, row), state)
+                legal = {a for a, _ in edges[state]}
+                for action in witness.ACTIONS:
+                    if action in legal:
+                        self.assertEqual(witness.history_state(db, dict(row, pending=action)), state)
+                    else:
+                        with self.assertRaises(ValueError):
+                            witness.history_state(db, dict(row, pending=action))
+                with self.assertRaises(ValueError):
+                    witness.history_state(db, dict(row, head="0" * 64))
+                n = rng.randrange(len(actions))
+                db.execute("UPDATE history SET action='invalid' WHERE repo=? AND job=? AND generation=?",
+                           (REPO, job, n))
+                with self.assertRaises(ValueError):
+                    witness.history_state(db, row)
+                db.execute("DELETE FROM history WHERE repo=? AND job=?", (REPO, job))
+
+
 if __name__ == "__main__":
     unittest.main()
