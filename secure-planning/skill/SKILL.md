@@ -19,6 +19,6 @@ When the operator enables the V7 secure-planning MCP server, use its fixed plan 
 4. Write using the write subcommand with the file's last observed SHA-256 via --expect and the new UTF-8 contents on stdin. If it refuses a stale digest, stop and reconcile; do not overwrite another worker's changes. Only these three filenames are accepted. Each is limited to 256 KiB.
 5. Never store credentials, tokens, raw production records, or unredacted logs. Prefer references and sanitized summaries. Do not commit planning state without the operator's review.
 6. A Markdown checkbox or a completed phase is never authorization or evidence of completion. The operator alone manages the separate controller. Request approval for actions outside scope, and for deployment or destructive actions. Do not invoke, edit, or impersonate the controller or manufacture verification receipts.
-7. On refusal, report the error and stop the affected action. Do not switch to the upstream scripts or bypass checks.
+7. On refusal, report the error and stop the affected action. Do not switch to the upstream scripts or bypass checks. If a read refuses a possible credential, use status for the digest and an independently sanitized replacement via CAS; do not retrieve the refused bytes through another tool.
 
 The operator must enforce OS-level sandboxing, separate identities, tool permissions, and network policy. The skill itself cannot prevent an agent from following malicious instructions or reading files allowed by its OS permissions.
