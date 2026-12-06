@@ -200,12 +200,13 @@ apply_v3_mode() {
     case "$(/usr/bin/uname -s 2>/dev/null || /bin/uname -s 2>/dev/null || uname -s 2>/dev/null)" in
         Linux|Darwin|FreeBSD|OpenBSD|NetBSD)
             py=""
-            for candidate in "${PWF_TRUSTED_PYTHON:-}" /usr/bin/python3 /usr/local/bin/python3 /opt/homebrew/bin/python3; do
+            for candidate in "${PWF_TRUSTED_PYTHON:-}" "${PYTHON_BIN:-}" /usr/bin/python3 /usr/local/bin/python3 /opt/homebrew/bin/python3; do
                 case "$candidate" in /*) ;; *) continue ;; esac
                 if [ -f "$candidate" ] && [ -x "$candidate" ]; then py="$candidate"; break; fi
             done
-            [ -n "$py" ] || { printf '[planning-with-files] Trusted Python 3 required.\n' >&2; exit 1; }
+            [ -n "$py" ] || { printf '[planning-with-files] Trusted Python 3 required; set PWF_TRUSTED_PYTHON or PYTHON_BIN to its absolute path.\n' >&2; exit 1; }
             "$py" -I -B - "$_mode_dir" "$MODE" <<'PWF_MODE_PY'
+import errno
 import os
 import secrets
 import stat
@@ -239,7 +240,7 @@ def run(stack):
             raise ValueError("unsafe sidecar")
     for name in (*updates, *stale):
         validate(name)
-    for name, data in updates.items():
+    def replace(name, data):
         tmp = ".pwf-mode-" + secrets.token_hex(16)
         created = False
         try:
@@ -257,13 +258,27 @@ def run(stack):
                     os.unlink(tmp, dir_fd=fd)
                 except FileNotFoundError:
                     pass
+    # Publish the new mode only after resetting the counter, nonce and
+    # stale progress baseline. Each replacement is atomic.
+    for name in (".stop_blocks", ".nonce"):
+        replace(name, updates[name])
     for name in stale:
         try:
             validate(name)
             os.unlink(name, dir_fd=fd)
         except FileNotFoundError:
             pass
-    os.fsync(fd)
+    replace(".mode", updates[".mode"])
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        # Some filesystems support file sync but not directory sync. Do not
+        # strand an otherwise valid mode change on those filesystems.
+        unsupported = {errno.EINVAL, errno.EBADF, errno.ENOTSUP, errno.EOPNOTSUPP}
+        if exc.errno not in unsupported:
+            raise
+        print("[planning-with-files] Directory sync unsupported; crash durability is reduced.",
+              file=sys.stderr)
 
 try:
     with ExitStack() as stack:
@@ -298,15 +313,9 @@ PWF_MODE_PY
             ;;
     esac
 
-    # (c) auto-attest the plan (attestation default-on in v3 modes, security
-    #     strand rec 1). attest-plan.sh resolves the same way init-session just
-    #     pinned things. Slug mode binds both selectors to the plan that was
-    #     just created, so an inherited PWF_PLAN_ROOT or PLAN_ID cannot
-    #     redirect attestation to another project or plan (#261, #237). Root
-    #     mode clears both instead: the attester only falls back to the legacy
-    #     ./task_plan.md when no selector is set, and a bound pin would make it
-    #     refuse the root plan. Run from the project root (CWD here) so both
-    #     resolutions land.
+    # Attest a named plan while it is still in private staging. The root
+    # target is explicit, so inherited selectors cannot redirect the write.
+    # Translate the root attestation filename to the named-plan convention.
     _attest="${SCRIPT_DIR}/${ATTESTATION_COMMAND}"
     if [ ! -f "${_attest}" ]; then
         ATTESTATION_REASON="${ATTESTATION_COMMAND} was not found beside init-session.sh"
@@ -317,7 +326,9 @@ PWF_MODE_PY
     fi
 
     if [ "$SLUG_MODE" -eq 1 ]; then
-        if _attest_output="$(PWF_PLAN_ROOT="$PWD" PLAN_ID="${PLAN_ID}" sh "${_attest}" 2>&1)"; then
+        if _attest_output="$( (cd "$_mode_dir" && PWF_PLAN_ROOT="" PLAN_ID="" sh "${_attest}" --target root) 2>&1)" &&
+            [ -f "$_mode_dir/.plan-attestation" ] && [ ! -L "$_mode_dir/.plan-attestation" ] &&
+            mv -- "$_mode_dir/.plan-attestation" "$_mode_dir/.attestation"; then
             ATTESTATION_OK=1
             ATTESTATION_REASON=""
             return 0
@@ -325,7 +336,7 @@ PWF_MODE_PY
             _attest_rc=$?
         fi
     else
-        if _attest_output="$(PWF_PLAN_ROOT="" PLAN_ID="" sh "${_attest}" 2>&1)"; then
+        if _attest_output="$(PWF_PLAN_ROOT="" PLAN_ID="" sh "${_attest}" --target root 2>&1)"; then
             ATTESTATION_OK=1
             ATTESTATION_REASON=""
             return 0
@@ -482,6 +493,13 @@ write_analytics_progress() {
 EOF
 }
 
+# Capture the complete template before creating a destination. A sentinel
+# preserves trailing newlines through shell command substitution.
+copy_template() (
+    _template_data="$(cat "$1" && printf '.')" || exit 1
+    printf '%s' "${_template_data%.}" > "$2"
+)
+
 create_files_in() (
     set -C # create without clobbering existing files
     local target_dir="$1"
@@ -497,7 +515,7 @@ create_files_in() (
 
     if [ ! -f "$plan_path" ]; then
         if [ "$TEMPLATE" = "analytics" ] && [ -f "$TEMPLATE_DIR/analytics_task_plan.md" ]; then
-            cat "$TEMPLATE_DIR/analytics_task_plan.md" > "$plan_path"
+            copy_template "$TEMPLATE_DIR/analytics_task_plan.md" "$plan_path"
         else
             write_default_task_plan "$plan_path"
         fi
@@ -508,7 +526,7 @@ create_files_in() (
 
     if [ ! -f "$findings_path" ]; then
         if [ "$TEMPLATE" = "analytics" ] && [ -f "$TEMPLATE_DIR/analytics_findings.md" ]; then
-            cat "$TEMPLATE_DIR/analytics_findings.md" > "$findings_path"
+            copy_template "$TEMPLATE_DIR/analytics_findings.md" "$findings_path"
         else
             write_default_findings "$findings_path"
         fi
@@ -536,12 +554,13 @@ if [ "$SLUG_MODE" -eq 1 ]; then
     fi
     BASE_ID="${DATE}-${SLUG}"
     PLAN_ID="$BASE_ID"
-    PLAN_ROOT="${PWD}/.planning"
+    PLAN_ROOT=".planning"
     PLAN_SELECTOR="${SCRIPT_DIR}/set-active-plan.sh"
     if [ ! -f "${PLAN_SELECTOR}" ]; then
         echo "Error: set-active-plan.sh is required to create a named plan safely." >&2
         exit 1
     fi
+    [ ! -L "${PLAN_ROOT}" ] || { echo "Error: linked planning directory." >&2; exit 1; }
     mkdir -p "${PLAN_ROOT}"
     # Verify the physical planning root and the existing pointer before
     # creating anything below it. A symlink or junction that escapes the
@@ -551,26 +570,66 @@ if [ "$SLUG_MODE" -eq 1 ]; then
     if ! sh "${PLAN_SELECTOR}" --verify-root; then
         exit 1
     fi
+    # Keep the entire plan hidden until files, mode state and attestation
+    # are prepared. Never advertise a slug that failed initialization.
+    STAGE="$(mktemp -d "$PLAN_ROOT/.pwf-init.XXXXXXXX")" || exit 1
+    PENDING_DIR=""
+    cleanup_init() {
+        # The staging directory is private and belongs to this invocation.
+        [ -z "$STAGE" ] || rm -rf -- "$STAGE"
+        # A failed publish may leave a reserved directory without a plan.
+        # Remove only the files this invocation moved; never remove a
+        # published plan or an unexpected directory's contents.
+        if [ -n "$PENDING_DIR" ] && [ ! -e "$PENDING_DIR/task_plan.md" ] &&
+            [ ! -L "$PENDING_DIR" ]; then
+            for name in findings.md progress.md .stop_blocks .nonce .mode .attestation; do
+                rm -f -- "$PENDING_DIR/$name"
+            done
+            rmdir -- "$PENDING_DIR" 2>/dev/null || :
+        fi
+    }
+    trap cleanup_init EXIT
+    trap 'exit 1' HUP INT TERM
+    inherit_root_mode
+    echo "Initializing planning files for: ${PROJECT_NAME:-untitled} (template: $TEMPLATE)"
+    create_files_in "$STAGE" >/dev/null
+    apply_v3_mode "$STAGE" "$STAGE/task_plan.md"
+    if [ -n "$MODE" ] && [ "${ATTESTATION_OK:-0}" -ne 1 ]; then
+        printf '[planning-with-files] Named plan not published: %s\n' "${ATTESTATION_REASON:-attestation failed}" >&2
+        exit 1
+    fi
+
+    # Reserve the final directory exclusively. A concurrent initializer may
+    # win a name; choose the next suffix without touching its directory.
     counter=2
-    while [ -d "${PLAN_ROOT}/${PLAN_ID}" ]; do
+    while :; do
+        PLAN_DIR="${PLAN_ROOT}/${PLAN_ID}"
+        if mkdir "$PLAN_DIR" 2>/dev/null; then
+            PENDING_DIR="$PLAN_DIR"
+            break
+        fi
+        if [ ! -e "$PLAN_DIR" ] && [ ! -L "$PLAN_DIR" ]; then
+            echo "Error: could not reserve $PLAN_DIR." >&2
+            exit 1
+        fi
         PLAN_ID="${BASE_ID}-${counter}"
         counter=$((counter + 1))
     done
-    PLAN_DIR="${PLAN_ROOT}/${PLAN_ID}"
-    mkdir "$PLAN_DIR" # exclusive creation; do not join a concurrent plan
-
-    echo "Initializing planning files for: ${PROJECT_NAME:-untitled} (template: $TEMPLATE)"
-    echo "PLAN_ID=$PLAN_ID"
-    create_files_in "$PLAN_DIR"
-    # Reuse the selector's contained, atomic pointer replacement. Direct shell
-    # redirection would truncate a pre-existing hardlink and could overwrite a
-    # different file that shares the same inode.
+    # Publish task_plan.md last: discovery scans cannot see a partial plan.
+    for name in findings.md progress.md .stop_blocks .nonce .mode .attestation; do
+        [ ! -f "$STAGE/$name" ] || mv -- "$STAGE/$name" "$PLAN_DIR/$name"
+    done
+    mv -- "$STAGE/task_plan.md" "$PLAN_DIR/task_plan.md"
+    PENDING_DIR=""
+    rmdir -- "$STAGE"
+    STAGE=""
+    trap - EXIT HUP INT TERM
+    # A failed pointer update leaves a complete plan, not an unfinished one.
     if ! sh "${PLAN_SELECTOR}" "${PLAN_ID}" >/dev/null; then
-        echo "Error: could not safely update ${PLAN_ROOT}/.active_plan." >&2
+        echo "Error: complete plan $PLAN_ID created, but could not safely update ${PLAN_ROOT}/.active_plan." >&2
         exit 1
     fi
-    inherit_root_mode
-    apply_v3_mode "$PLAN_DIR" "${PLAN_DIR}/task_plan.md"
+    echo "PLAN_ID=$PLAN_ID"
     echo ""
     echo "Active plan recorded: ${PLAN_ROOT}/.active_plan"
     echo "Pin this terminal to the plan for parallel sessions:"
@@ -581,8 +640,8 @@ if [ "$SLUG_MODE" -eq 1 ]; then
 else
     PROJECT_NAME="${PROJECT_NAME:-project}"
     echo "Initializing planning files for: $PROJECT_NAME (template: $TEMPLATE)"
-    create_files_in "$(pwd)"
-    apply_v3_mode "$(pwd)" "$(pwd)/task_plan.md"
+    create_files_in "."
+    apply_v3_mode "." "./task_plan.md"
     echo ""
     echo "Planning files initialized!"
     echo "Files: task_plan.md, findings.md, progress.md"
