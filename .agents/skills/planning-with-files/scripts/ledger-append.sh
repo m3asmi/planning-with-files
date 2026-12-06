@@ -295,12 +295,12 @@ LOCK_FILE="${PLAN_DIR}/.ledger_lock"
 case "$(/usr/bin/uname -s 2>/dev/null || /bin/uname -s 2>/dev/null || uname -s 2>/dev/null)" in
     Linux|Darwin|FreeBSD|OpenBSD|NetBSD)
         py=""
-        for candidate in "${PWF_TRUSTED_PYTHON:-}" /usr/bin/python3 /usr/local/bin/python3 /opt/homebrew/bin/python3; do
+        for candidate in "${PWF_TRUSTED_PYTHON:-}" "${PYTHON_BIN:-}" /usr/bin/python3 /usr/local/bin/python3 /opt/homebrew/bin/python3; do
             case "$candidate" in /*) ;; *) continue ;; esac
             if [ -f "$candidate" ] && [ -x "$candidate" ]; then py="$candidate"; break; fi
         done
         if [ -z "$py" ]; then
-            printf '[ledger] Trusted Python 3 is required for safe Unix writes.\n' >&2
+            printf '[ledger] Trusted Python 3 required; set PWF_TRUSTED_PYTHON or PYTHON_BIN to its absolute path.\n' >&2
             exit 1
         fi
         "$py" -I -B - "$PLAN_DIR" "${PWF_PLAN_ROOT:-.}" "$AGENT" "$EVENT" "$SUMMARY" "$PHASE" "$FILES_CSV" <<'PWF_LEDGER_PY'
@@ -317,7 +317,11 @@ MAX_FILE = 262144
 MAX_FILES = 32
 MAX_ENTRY = 16384
 FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK
-plan, root, agent, event, summary, phase, files = sys.argv[1:]
+plan, root_arg, agent, event, summary, phase, files = sys.argv[1:]
+
+class LedgerCapacity(ValueError):
+    pass
+
 
 def clean(value):
     value = value.encode("utf-8", "surrogateescape").decode("utf-8", "ignore")
@@ -334,14 +338,24 @@ def checked(fd, directory, name):
 
 def run(stack):
     os.umask(0o077)
-    root = os.path.realpath(os.path.abspath(sys.argv[2]))
-    # Resolve the lexical plan path relative to the trusted physical cwd.
+    # Derive the lexical suffix using the same spelling as the shell
+    # resolver. Resolve only the root itself; never resolve away a symlink
+    # in the selected plan's descendants.
+    root_spelling = os.path.abspath(root_arg)
+    root = os.path.realpath(root_spelling)
     plan_abs = os.path.abspath(plan)
-    if os.path.isabs(plan):
-        lexical = plan_abs
+    if not os.path.isabs(plan):
+        relative = os.path.relpath(plan_abs, root)
     else:
-        lexical = os.path.join(os.path.realpath(os.getcwd()), plan)
-    relative = os.path.relpath(os.path.normpath(lexical), root)
+        # Unpinned resolver paths use $PWD, which can be a logical alias.
+        cwd_spelling = os.environ.get("PWD", "")
+        if root_arg == "." and os.path.isabs(cwd_spelling):
+            try:
+                if os.path.samefile(cwd_spelling, root):
+                    root_spelling = os.path.normpath(cwd_spelling)
+            except OSError:
+                pass
+        relative = os.path.relpath(plan_abs, root_spelling)
     if relative == ".." or relative.startswith("../"):
         raise ValueError("plan outside project")
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -373,14 +387,14 @@ def run(stack):
     names = sorted(n for n in os.listdir(directory)
                    if n.startswith("ledger-") and n.endswith(".jsonl"))
     if len(names) + (name not in names) > MAX_FILES:
-        raise ValueError("too many ledgers")
+        raise LedgerCapacity("plan has reached its 32-ledger limit; summarize and start a new named plan")
     tick = 0
     for item in names:
         fd = os.open(item, os.O_RDONLY | FLAGS, dir_fd=directory)
         with os.fdopen(fd, "rb") as stream:
             info = checked(stream.fileno(), directory, item)
             if info.st_size > MAX_FILE:
-                raise ValueError("ledger too large")
+                raise LedgerCapacity("existing ledger exceeds 256 KiB; preserve it and start a new named plan")
             data = stream.read(MAX_FILE + 1)
         if len(data) > MAX_FILE or (data and not data.endswith(b"\n")):
             raise ValueError("incomplete or oversized ledger")
@@ -390,6 +404,9 @@ def run(stack):
             if type(number) is not int or not 0 < number < 2**63 - 1:
                 raise ValueError("invalid ledger tick")
             tick = max(tick, number)
+
+    if tick >= 2**63 - 2:
+        raise LedgerCapacity("plan tick range exhausted; summarize and start a new named plan")
 
     row = {"tick": tick + 1,
            "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -403,7 +420,9 @@ def run(stack):
     stack.callback(os.close, fd)
     info = checked(fd, directory, name)
     if info.st_size + len(data) > MAX_FILE:
-        raise ValueError("ledger capacity reached")
+        if len(names) < MAX_FILES:
+            raise LedgerCapacity("agent ledger has reached 256 KiB; retry with an unused --agent name (for example main-part-2), keeping prior ledgers in place")
+        raise LedgerCapacity("agent ledger and plan file limit reached; summarize and start a new named plan")
     # Existing files may have been created with a permissive umask.
     os.fchmod(fd, 0o600)
     before = info.st_size
@@ -420,6 +439,9 @@ def run(stack):
 try:
     with ExitStack() as stack:
         run(stack)
+except LedgerCapacity as exc:
+    print("[ledger] Capacity: " + str(exc), file=sys.stderr)
+    sys.exit(1)
 except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
     print("[ledger] Refused unsafe, unavailable, invalid or oversized ledger state.", file=sys.stderr)
     sys.exit(1)
@@ -465,11 +487,12 @@ PHASE_ESC="$(json_escape "${PHASE}")"
 # Append under an advisory flock when available. The single printf write keeps
 # the line atomic-enough on platforms without flock (line-buffered, <4KB).
 append_line() {
-    tick="$(max_tick_in_dir "${PLAN_DIR}")"
+    tick="$(max_tick_in_dir "${PLAN_DIR}")" || return 1
+    [ "${tick}" -lt 9223372036854775806 ] 2>/dev/null || return 1
     tick=$((tick + 1))
     printf '{"tick":%s,"ts":"%s","agent":"%s","phase":"%s","event":"%s","summary":"%s","files":%s}\n' \
         "${tick}" "${TS}" "${AGENT}" "${PHASE_ESC}" "${EVENT}" "${SUMMARY_ESC}" "${FILES_JSON}" \
-        >> "${LEDGER_FILE}"
+        >> "${LEDGER_FILE}" || return 1
     printf '%s' "${tick}"
 }
 
@@ -481,12 +504,12 @@ if command -v flock >/dev/null 2>&1; then
             flock -w 5 9 || exit 1
             append_line
         ) 9>"${LOCK_FILE}" 2>/dev/null
-    )"
+    )" || { printf '[ledger] Could not acquire lock or append event.\n' >&2; exit 1; }
     # Do not unlink a lock inode while another writer may hold it.
 else
-    written_tick="$(append_line)"
+    written_tick="$(append_line)" || { printf '[ledger] Could not append event.\n' >&2; exit 1; }
 fi
 
 printf "[ledger] tick %s -> %s (event=%s agent=%s)\n" \
-    "${written_tick:-?}" "${LEDGER_FILE}" "${EVENT}" "${AGENT}"
+    "${written_tick}" "${LEDGER_FILE}" "${EVENT}" "${AGENT}"
 exit 0

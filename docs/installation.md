@@ -39,6 +39,30 @@ plan is restored. Repeat after host compaction, and check that another plan
 cannot be selected accidentally. Do not infer model recovery from a green
 hook test alone.
 
+### Unix compatibility and ledger continuation
+
+Unix mode initialization and ledger writes require a trusted absolute Python 3
+interpreter. They try `PWF_TRUSTED_PYTHON`, then the compatibility alias
+`PYTHON_BIN`, then `/usr/bin/python3`, `/usr/local/bin/python3` and
+`/opt/homebrew/bin/python3`. For a different installation, set one of the
+two overrides to the absolute interpreter path before launching the agent.
+These writes deliberately do not discover an interpreter on PATH.
+
+Unix ledger files are bounded to 256 KiB each, with at most 32 ledger files
+per plan. When a ledger fills, keep it in the same plan directory and retry
+the event with an unused agent name, such as `--agent main-part-2`.
+Existing `ledger-*.jsonl` files remain visible to the tick allocator and
+gate progress counter, so history and plan-wide ticks are preserved without
+rotation or a new state file. The continuation appears as a separate agent
+label in summaries. At the plan-wide file limit, preserve and summarize the
+old plan and initialize a new named plan for the continuation. Do not delete
+or truncate active ledgers to bypass a capacity error.
+
+On Unix filesystems without directory fsync support, initialization warns
+that crash durability is reduced; other I/O errors are still failures.
+Named plans are prepared before discovery and pointer publication. A failed
+named mode setup or attestation preserves the previous selection.
+
 ## Quick Install (Recommended)
 
 ```bash
