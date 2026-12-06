@@ -127,21 +127,14 @@ class ClaudePluginLauncherTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("", result.stdout)
 
-    def test_session_start_uses_no_history_catchup_before_injection(self) -> None:
+    def test_session_start_restores_files_without_transcript_helper(self) -> None:
         (self.project / "task_plan.md").write_text("# Claude plan\n", encoding="utf-8")
         self._write_script("resolve-plan-dir.sh", "#!/bin/sh\npwd\n")
         self._write_script(
             "inject-plan.sh",
             "#!/bin/sh\nprintf 'Windows C:\\\\Users\\\\name; literal \\\\n; tab\\tbad; carriage\\rvalue\\nsecond'\n",
         )
-        self._write_script(
-            "session-catchup.py",
-            "import sys\n"
-            "assert '--no-history' in sys.argv\n"
-            "assert '--metadata' not in sys.argv\n"
-            "assert '--replay' not in sys.argv\n"
-            "print('CATCHUP FIRST')\n",
-        )
+        self._write_script("session-catchup.py", "print('UNEXPECTED_HISTORY_HELPER')\n")
 
         result = self._run("session-start")
 
@@ -150,7 +143,7 @@ class ClaudePluginLauncherTests(unittest.TestCase):
         output = payload["hookSpecificOutput"]
         self.assertEqual("SessionStart", output["hookEventName"])
         self.assertEqual(
-            "CATCHUP FIRST\nWindows C:\\Users\\name; literal \\n; tab bad; carriage value\nsecond",
+            "Windows C:\\Users\\name; literal \\n; tab bad; carriage value\nsecond",
             output["additionalContext"],
         )
 
@@ -186,6 +179,8 @@ class ClaudePluginLauncherTests(unittest.TestCase):
     def test_real_hardened_scripts_run_from_cached_path_with_spaces(self) -> None:
         shutil.rmtree(self.plugin / "scripts")
         shutil.copytree(ROOT / "scripts", self.plugin / "scripts")
+        # Exercise the actual Python fast path with a poison transcript helper.
+        self._write_script("session-catchup.py", "print('UNEXPECTED_HISTORY_HELPER')\n")
         (self.project / "task_plan.md").write_text(
             "# Cached Claude plan\n\n### Phase 1\n**Status:** in_progress\n",
             encoding="utf-8",
@@ -199,6 +194,7 @@ class ClaudePluginLauncherTests(unittest.TestCase):
         context = payload["hookSpecificOutput"]["additionalContext"]
         self.assertIn("Cached Claude plan", context)
         self.assertIn("cache-safe", context)
+        self.assertNotIn("UNEXPECTED_HISTORY_HELPER", context)
 
 
 @unittest.skipUnless(SH, "Git/POSIX sh is required for Claude hook tests")

@@ -8,8 +8,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_shell_and_powershell_session_start_callers_are_zero_history():
     callers = {
-        "hooks/claude-hook.sh": '"$SESSION_CATCHUP" --no-history',
-        ".codex/hooks/session-start.sh": 'session-catchup.py" --no-history',
         ".gemini/hooks/session-start.sh": 'session-catchup.py" --no-history',
         ".github/hooks/scripts/session-start.sh": 'session-catchup.py" --no-history',
         ".github/hooks/scripts/session-start.ps1": 'session-catchup.py" --no-history',
@@ -20,6 +18,15 @@ def test_shell_and_powershell_session_start_callers_are_zero_history():
         assert expected in source, relative
         assert 'session-catchup.py" --metadata' not in source, relative
         assert 'session-catchup.py" --replay' not in source, relative
+
+
+def test_claude_and_codex_recovery_do_not_launch_transcript_helper():
+    for relative in ("hooks/claude-hook.sh", ".codex/hooks/session-start.sh"):
+        source = (ROOT / relative).read_text(encoding="utf-8")
+        assert "session-catchup.py" not in source, relative
+    injector = (ROOT / "scripts/inject-plan.py").read_text(encoding="utf-8")
+    assert "self.catchup_py" not in injector
+    assert '"--no-history"' not in injector
 
 
 def test_pi_lifecycle_caller_is_zero_history():

@@ -30,7 +30,7 @@ PYTHON_SHELL_HOOKS = (
 
 CODEX_PYTHON_SHELL_HOOKS = (
     CODEX_HOOKS / "pre-tool-use.sh",
-    CODEX_HOOKS / "session-start.sh",
+    # SessionStart delegates to UserPromptSubmit without invoking Python itself.
     CODEX_HOOKS / "user-prompt-submit.sh",
 )
 
@@ -210,6 +210,15 @@ class AdapterPythonIsolationContractTests(unittest.TestCase):
                         line,
                         f"non-isolated Python invocation in {script.relative_to(REPO)}: {line}",
                     )
+
+    def test_codex_session_start_delegates_without_direct_python(self) -> None:
+        script = CODEX_HOOKS / "session-start.sh"
+        commands = "\n".join(
+            line for line in script.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        self.assertIn('sh "$SCRIPT_DIR/user-prompt-submit.sh"', commands)
+        self.assertNotRegex(commands, r"(?i)python|session-catchup")
 
     def test_every_codex_shell_python_invocation_uses_isolated_mode(self) -> None:
         variables = ('"$PYTHON_BIN"', '"$PWF_PYTHON"', '"$PIN_PYTHON"', '"$_tp_candidate"')

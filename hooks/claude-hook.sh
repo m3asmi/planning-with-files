@@ -17,7 +17,6 @@ SCRIPTS_DIR="${PLUGIN_ROOT}/scripts"
 INJECT_PLAN="${SCRIPTS_DIR}/inject-plan.sh"
 GATE_STOP="${SCRIPTS_DIR}/gate-stop.sh"
 RESOLVE_PLAN_DIR="${SCRIPTS_DIR}/resolve-plan-dir.sh"
-SESSION_CATCHUP="${SCRIPTS_DIR}/session-catchup.py"
 FAST_PATH="${SCRIPTS_DIR}/inject-plan.py"
 
 # --- One interpreter instead of one fork per tool (v3.17.0). ---
@@ -307,22 +306,8 @@ emit_session_start() {
     _plan_dir=$(active_plan_dir) || exit 0
     [ -n "$_plan_dir" ] && [ -f "${_plan_dir}/task_plan.md" ] || exit 0
 
-    _catchup=""
-    # Prefer `python` on Windows because the WindowsApps `python3` alias can be
-    # discoverable yet non-functional. Unix hosts fall through to python3.
-    _python=$(command -v python 2>/dev/null || command -v python3 2>/dev/null || true)
-    if [ -n "$_python" ] && [ -f "$SESSION_CATCHUP" ]; then
-        _catchup=$("$_python" "$SESSION_CATCHUP" --no-history "$PWD" 2>/dev/null) || _catchup=""
-    fi
-    _context=$(sh "$INJECT_PLAN" --context=userprompt 2>/dev/null) || exit 0
-    if [ -n "$_catchup" ] && [ -n "$_context" ]; then
-        _output="${_catchup}
-${_context}"
-    elif [ -n "$_catchup" ]; then
-        _output="$_catchup"
-    else
-        _output="$_context"
-    fi
+    # File-only recovery needs no separate transcript helper process.
+    _output=$(sh "$INJECT_PLAN" --context=userprompt 2>/dev/null) || exit 0
     [ -n "$_output" ] || exit 0
     _encoded=$(printf '%s' "$_output" | json_string)
     printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$_encoded"
@@ -338,8 +323,7 @@ emit_system_message() {
 case "$EVENT" in
     session-start)
         # Startup, resume, clear, and post-compact restoration share the same
-        # bounded planning context. Catch-up runs first when Python is present.
-        # With no active plan, both operations remain silent.
+        # bounded planning context. With no active plan, remain silent.
         # A new session starts a new turn, so any stale throttle marker from a
         # previous run of this session id is cleared here as well (#239).
         clear_turn_marker

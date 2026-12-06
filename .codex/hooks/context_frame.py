@@ -149,7 +149,8 @@ def _open_regular_no_follow(path: Path) -> int:
     if os.name == "nt":
         return _windows_open_no_reparse(path)
     absolute = _assert_no_reparse_components(path)
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = (os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     fd = os.open(absolute, flags)
     try:
         opened = os.fstat(fd)
@@ -170,8 +171,9 @@ def read_regular_bytes(path: Path, *, max_source_bytes: int = 4 * 1024 * 1024) -
     fd = _open_regular_no_follow(path)
     try:
         opened = os.fstat(fd)
-        if not stat.S_ISREG(opened.st_mode) or opened.st_size > max_source_bytes:
-            raise ValueError("context source is not a bounded regular file")
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or opened.st_size > max_source_bytes):
+            raise ValueError("context source is not a bounded single-link regular file")
         chunks: list[bytes] = []
         remaining = max_source_bytes + 1
         while remaining:
@@ -214,11 +216,12 @@ def select_lines_with_truncation(
 def _bounded_utf8(data: bytes, limit: int) -> tuple[bytes, bool]:
     truncated = len(data) > limit
     selected = data[:limit]
-    text = selected.decode("utf-8", errors="replace")
-    encoded = text.encode("utf-8")
-    while len(encoded) > limit and text:
-        text = text[:-1]
-        encoded = text.encode("utf-8")
+    encoded = selected.decode("utf-8", errors="replace").encode("utf-8")
+    if len(encoded) > limit:
+        # The bytes are valid UTF-8 now. Discard only an incomplete final
+        # code point, rather than repeatedly encoding a shrinking string.
+        encoded = encoded[:limit].decode("utf-8", errors="ignore").encode("utf-8")
+        truncated = True
     return encoded, truncated
 
 

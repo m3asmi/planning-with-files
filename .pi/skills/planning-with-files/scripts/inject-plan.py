@@ -1684,7 +1684,6 @@ class ClaudeDispatcher(object):
         self.env = os.environ if env is None else env
         self.inject_sh = SCRIPT_DIR + "/inject-plan.sh"
         self.resolver_sh = SCRIPT_DIR + "/resolve-plan-dir.sh"
-        self.catchup_py = SCRIPT_DIR + "/session-catchup.py"
 
     def active_plan_dir(self):
         """(spelled, filesystem) plan directory as active_plan_dir() in the shell."""
@@ -1759,29 +1758,9 @@ class ClaudeDispatcher(object):
         spelled, fs = self.active_plan_dir()
         if not spelled or not is_file(fs + "/task_plan.md"):
             return b""
-        catchup = b""
-        if is_file(self.catchup_py):
-            try:
-                result = subprocess.run(
-                    [sys.executable, "-I", self.catchup_py, "--no-history", shell_pwd()],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
-                if result.returncode == 0:
-                    catchup = (result.stdout or b"").rstrip(b"\n")
-            except (OSError, ValueError):
-                catchup = b""
-        context = inject("userprompt", self.env).rstrip(b"\n")
-        if catchup and context:
-            output = catchup + b"\n" + context
-        elif catchup:
-            output = catchup
-        else:
-            output = context
-        if not output:
-            return b""
-        return hook_json("SessionStart", output)
+        # Automatic recovery reads only the planning files. No transcript
+        # helper is started, even in its former no-history mode.
+        return self.emit_context("SessionStart", "userprompt")
 
     def dispatch(self, event):
         if self.env.get("PLANNING_DISABLED", "") == "1":
