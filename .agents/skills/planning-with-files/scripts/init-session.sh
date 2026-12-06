@@ -560,7 +560,7 @@ if [ "$SLUG_MODE" -eq 1 ]; then
         echo "Error: set-active-plan.sh is required to create a named plan safely." >&2
         exit 1
     fi
-    [ ! -L "${PLAN_ROOT}" ] || { echo "Error: linked planning directory." >&2; exit 1; }
+    [ ! -L "${PLAN_ROOT}" ] || { echo "Error: planning directory is linked or outside the project." >&2; exit 1; }
     mkdir -p "${PLAN_ROOT}"
     # Verify the physical planning root and the existing pointer before
     # creating anything below it. A symlink or junction that escapes the
